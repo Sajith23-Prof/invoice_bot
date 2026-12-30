@@ -8,6 +8,7 @@ from decimal import Decimal
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 load_dotenv()
@@ -78,3 +79,8 @@ def add_invoice(invoice: Invoice):
     except sqlite3.IntegrityError:
         raise HTTPException(status_code=409, detail="Invoice already exists")
     return {"message": f"Invoice {invoice.invoice_no} saved"}
+
+
+# When hosted, FastAPI also shows the built React pages. This must stay last.
+if os.path.isdir("portal/static"):
+    app.mount("/", StaticFiles(directory="portal/static", html=True), name="web")
