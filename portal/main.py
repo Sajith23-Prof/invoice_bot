@@ -1,9 +1,12 @@
+import hashlib
+import hmac
 import os
-import secrets
 import sqlite3
+import time
 from contextlib import closing
 from datetime import date
 from decimal import Decimal
+from pathlib import Path
 
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException
@@ -14,11 +17,14 @@ from pydantic import BaseModel
 load_dotenv()
 PORTAL_USERNAME = os.environ["PORTAL_USERNAME"]
 PORTAL_PASSWORD = os.environ["PORTAL_PASSWORD"]
-DB_PATH = "portal/portal.db"
+LOGIN_SECONDS = 60 * 60
+
+# On Vercel only /tmp can be written to, and it is temporary.
+HERE = Path(__file__).parent
+DB_PATH = "/tmp/portal.db" if os.getenv("VERCEL") else str(HERE / "portal.db")
 
 app = FastAPI(title="Finance Portal (Demo)")
 bearer = HTTPBearer()
-active_tokens = set()
 
 
 class LoginRequest(BaseModel):
@@ -49,8 +55,15 @@ with closing(sqlite3.connect(DB_PATH)) as db:
     db.commit()
 
 
+def sign(expires):
+    """Only someone who knows the password can create this signature."""
+    return hmac.new(PORTAL_PASSWORD.encode(), expires.encode(), hashlib.sha256).hexdigest()
+
+
 def require_login(credentials: HTTPAuthorizationCredentials = Depends(bearer)):
-    if credentials.credentials not in active_tokens:
+    expires, _, signature = credentials.credentials.partition(".")
+    genuine = hmac.compare_digest(signature.encode(), sign(expires).encode())
+    if not genuine or int(expires) < time.time():
         raise HTTPException(status_code=401, detail="Please log in again")
 
 
@@ -59,9 +72,8 @@ def login(data: LoginRequest):
     if data.username != PORTAL_USERNAME or data.password != PORTAL_PASSWORD:
         raise HTTPException(status_code=401, detail="Invalid username or password")
 
-    token = secrets.token_hex(16)
-    active_tokens.add(token)
-    return {"token": token}
+    expires = str(int(time.time()) + LOGIN_SECONDS)
+    return {"token": f"{expires}.{sign(expires)}"}
 
 
 @app.post("/api/invoices", status_code=201, dependencies=[Depends(require_login)])
@@ -82,5 +94,5 @@ def add_invoice(invoice: Invoice):
 
 
 # When hosted, FastAPI also shows the built React pages. This must stay last.
-if os.path.isdir("portal/static"):
-    app.mount("/", StaticFiles(directory="portal/static", html=True), name="web")
+if (HERE / "static").is_dir():
+    app.mount("/", StaticFiles(directory=HERE / "static", html=True), name="web")
